@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import webbrowser
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from vosk import KaldiRecognizer, Model
 MAC = sys.platform == "darwin"
 URL = "https://claude.ai/new"
 HOTKEY = "<ctrl>+<shift>+<space>"
-WAKE_WORDS = ("claude", "cloud", "claud", "clod", "clau", "claudio")
+DEFAULT_PHRASES = ("hola claudio", "hola claude", "hola cloud")
 COOLDOWN = 20
 RATE = 16000
 
@@ -32,6 +33,7 @@ else:
 DATA.mkdir(parents=True, exist_ok=True)
 BUTTON = DATA / "boton.png"
 LOG = DATA / "log.txt"
+PHRASES = DATA / "palabra.txt"
 RESOURCES = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 
 busy = threading.Lock()
@@ -118,11 +120,35 @@ def launch_async(*_):
     threading.Thread(target=launch, daemon=True).start()
 
 
-def is_wake_phrase(text):
-    words = text.lower().split()
-    for first, second in zip(words, words[1:]):
-        if first == "hola" and difflib.get_close_matches(second, WAKE_WORDS, n=1, cutoff=0.7):
-            return True
+def normalize(text):
+    """Minúsculas, sin acentos ni puntuación."""
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c if c.isalnum() else " " for c in text if not unicodedata.combining(c))
+    return " ".join(text.split())
+
+
+def ensure_phrases_file():
+    if not PHRASES.exists():
+        PHRASES.write_text("\n".join(DEFAULT_PHRASES) + "\n", encoding="utf-8")
+
+
+def load_phrases():
+    """Una frase por línea. Se lee cada vez, así no hace falta reiniciar."""
+    try:
+        lines = PHRASES.read_text(encoding="utf-8-sig", errors="ignore").splitlines()
+    except OSError:
+        lines = []
+    return [p for p in map(normalize, lines) if p] or list(DEFAULT_PHRASES)
+
+
+def is_wake_phrase(text, phrases):
+    words = normalize(text).split()
+    for phrase in phrases:
+        size = len(phrase.split())
+        for i in range(len(words) - size + 1):
+            heard = " ".join(words[i:i + size])
+            if difflib.SequenceMatcher(None, heard, phrase).ratio() >= 0.8:
+                return True
     return False
 
 
@@ -141,9 +167,11 @@ def listen():
                 if paused.is_set() or not recognizer.AcceptWaveform(data):
                     continue
                 text = json.loads(recognizer.Result()).get("text", "")
-                if text.startswith("hola"):
+                phrases = load_phrases()
+                starts = {p.split()[0] for p in phrases}
+                if starts & set(normalize(text).split()):
                     log(f"oido: {text}")
-                if is_wake_phrase(text):
+                if is_wake_phrase(text, phrases):
                     launch_async()
     except Exception as e:
         notify(f"No puedo usar el micrófono: {e}")
@@ -181,6 +209,14 @@ def open_folder(*_):
         os.startfile(DATA)
 
 
+def edit_phrases(*_):
+    ensure_phrases_file()
+    if MAC:
+        subprocess.run(["open", "-t", str(PHRASES)], check=False)
+    else:
+        os.startfile(PHRASES)
+
+
 def make_image():
     image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
@@ -192,10 +228,12 @@ def make_image():
 
 def main():
     global icon
+    ensure_phrases_file()
     menu = pystray.Menu(
         pystray.MenuItem("Abrir modo de voz", launch_async),
         pystray.MenuItem("Calibrar botón de voz",
                          lambda *_: threading.Thread(target=calibrate, daemon=True).start()),
+        pystray.MenuItem("Cambiar palabra de activación", edit_phrases),
         pystray.MenuItem("Pausar escucha", toggle_pause, checked=lambda _: paused.is_set()),
         pystray.MenuItem("Abrir carpeta", open_folder),
         pystray.MenuItem("Salir", lambda *_: icon.stop()),
