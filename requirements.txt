@@ -1,0 +1,8 @@
+vosk
+sounddevice
+pyautogui
+opencv-python-headless
+pillow
+pystray
+pynput
+pyinstaller
