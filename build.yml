@@ -1,0 +1,72 @@
+name: Instaladores
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: Mac-AppleSilicon
+          - os: macos-15-intel
+            name: Mac-Intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Descargar modelo de voz
+        shell: bash
+        run: |
+          curl -fL -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+          python -m zipfile -e model.zip .
+          mv vosk-model-small-es-0.42 model
+      - name: Compilar
+        shell: bash
+        run: pyinstaller --noconfirm --windowed --name HolaClaude --add-data "model:model" --collect-all vosk --collect-all pynput --collect-all pystray app.py
+      - name: Instalador de Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+      - name: Empaquetar Mac
+        if: runner.os == 'macOS'
+        run: |
+          PLIST=dist/HolaClaude.app/Contents/Info.plist
+          plutil -insert NSMicrophoneUsageDescription -string "Para escuchar la frase de activación." "$PLIST"
+          plutil -insert LSUIElement -bool true "$PLIST"
+          codesign --force --deep --sign - dist/HolaClaude.app
+          ditto -c -k --keepParent dist/HolaClaude.app HolaClaude-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            HolaClaude-*.exe
+            HolaClaude-*.zip
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create v0.1.${{ github.run_number }} out/* --repo ${{ github.repository }} --target ${{ github.sha }} --title "Hola Claude v0.1.${{ github.run_number }}"
